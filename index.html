@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Para ti 🌷 — Ramo de Tulipanes 3D</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js (r128) & OrbitControls via CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', sans-serif;
+      background: radial-gradient(circle at 50% 42%, #140a0e 0%, #050203 100%);
+      color: #f9d8e0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 1;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    canvas:active {
+      cursor: grabbing;
+    }
+
+    .editable-message {
+      font-family: 'JetBrains Mono', monospace;
+      outline: none;
+      transition: all 0.25s ease;
+    }
+
+    .editable-message:focus {
+      background: rgba(244, 166, 184, 0.12);
+      box-shadow: 0 0 0 1px rgba(244, 166, 184, 0.45);
+    }
+
+    @keyframes subtlePulse {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 0.85; }
+    }
+
+    .hint-pulse {
+      animation: subtlePulse 3.5s ease-in-out infinite;
+    }
+
+    .glass-btn {
+      background: rgba(25, 13, 18, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(244, 166, 184, 0.28);
+      transition: all 0.2s ease;
+    }
+
+    .glass-btn:hover {
+      background: rgba(45, 22, 32, 0.85);
+      border-color: rgba(244, 166, 184, 0.55);
+      transform: translateY(-1px);
+    }
+
+    .glass-btn:active {
+      transform: scale(0.96);
+    }
+  </style>
+</head>
+<body class="relative w-full h-full">
+
+  <!-- Contenedor WebGL 3D -->
+  <div id="canvas-container"></div>
+
+  <!-- Botón minimalista para pausar / reanudar rotación -->
+  <button
+    id="toggleRotateBtn"
+    type="button"
+    aria-label="Pausar o reanudar rotación"
+    class="glass-btn fixed top-4 right-4 z-20 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs text-[#f7c6d3] shadow-lg cursor-pointer"
+  >
+    <span id="rotateIcon" class="inline-block w-2 h-2 rounded-full bg-[#f48ba8] shadow-[0_0_8px_#f48ba8]"></span>
+    <span id="rotateLabel">Pausar giro</span>
+  </button>
+
+  <!-- Pie de página con dedicatoria editable -->
+  <footer class="fixed bottom-5 left-0 right-0 z-20 flex flex-col items-center gap-2 px-4 pointer-events-none">
+    <div
+      id="dedication"
+      contenteditable="true"
+      spellcheck="false"
+      title="Haz clic para personalizar el mensaje"
+      class="editable-message pointer-events-auto text-center text-sm sm:text-base tracking-[0.14em] text-[#f7b7c6] px-4 py-1.5 rounded-full cursor-text"
+      style="text-shadow: 0 0 14px rgba(244, 166, 184, 0.55);"
+    >Para ti 🌷</div>
+    <p class="hint-pulse text-[11px] text-[#c898a2]/80 text-center">
+      Arrastra para girar 360° • Pellizca o usa la rueda para zoom • Toca para lanzar destellos
+    </p>
+  </footer>
+
+  <!-- Notificación sutil al tocar -->
+  <div
+    id="toast"
+    class="fixed top-5 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-full bg-[#1d0f14]/90 border border-[#f4a6b8]/30 text-[#fbd4dd] text-xs tracking-wide shadow-lg opacity-0 pointer-events-none transition-opacity duration-300"
+  >
+    ¡Destello enviado! ✨
+  </div>
+
+  <script>
+    /**
+     * Ramo de Tulipanes 3D — Estilo Diamond Art / Vóxel Mosaic
+     * Utiliza InstancedMesh de Three.js para dibujar miles de cubos brillantes a 60fps.
+     */
+    const container = document.getElementById('canvas-container');
+    const toggleRotateBtn = document.getElementById('toggleRotateBtn');
+    const rotateLabel = document.getElementById('rotateLabel');
+    const rotateIcon = document.getElementById('rotateIcon');
+    const toast = document.getElementById('toast');
+
+    let scene, camera, renderer, controls;
+    let bouquetGroup, instancedVoxels;
+    let voxelBaseData = [];
+    let ambientParticles = [];
+    let ambientMesh;
+    let burstParticles = [];
+    let burstGroup;
+    let autoRotate = true;
+    let clock = new THREE.Clock();
+
+    // Funciones auxiliares de color y aleatoriedad
+    const tempColor = new THREE.Color();
+    const dummy = new THREE.Object3D();
+
+    let seed = 2026;
+    function rand() {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function rgbMix(c1, c2, t) {
+      t = clamp(t, 0, 1);
+      return [
+        lerp(c1[0], c2[0], t),
+        lerp(c1[1], c2[1], t),
+        lerp(c1[2], c2[2], t)
+      ];
+    }
+
+    // Registra un vóxel con su posición, escala, color y fase de brillo
+    function addVoxel(x, y, z, colorArr, scale = 1, shimmerSpeed = 2.0) {
+      const jitter = (rand() - 0.5) * 0.03;
+      voxelBaseData.push({
+        x: x + jitter,
+        y: y + jitter,
+        z: z + jitter,
+        scale,
+        r: clamp(colorArr[0], 0, 1),
+        g: clamp(colorArr[1], 0, 1),
+        b: clamp(colorArr[2], 0, 1),
+        phase: rand() * Math.PI * 2,
+        shimmerSpeed: shimmerSpeed + rand() * 1.8
+      });
+    }
+
+    /**
+     * Construye un tulipán 3D en forma de copa/capullo hecho de vóxeles.
+     */
+    function buildTulipHead(cx, cy, cz, radius, height, tiltX, tiltZ, colorVariant = 0) {
+      const euler = new THREE.Euler(tiltX, rand() * Math.PI * 2, tiltZ);
+      const v = new THREE.Vector3();
+
+      // Paleta magenta profunda -> rosa medio -> rosa suave en las puntas
+      const deepMagenta = [0.68, 0.12, 0.30];
+      const basePink = colorVariant === 0 ? [0.94, 0.36, 0.54] : [0.96, 0.44, 0.60];
+      const softHighlight = [1.0, 0.78, 0.86];
+
+      const layers = 11;
+      for (let i = 0; i <= layers; i++) {
+        const s = i / layers; // 0 = base, 1 = punta
+        const y = (s - 0.3) * height;
+        // Perfil de copa de tulipán
+        const ringRadius = radius * Math.pow(Math.sin(s * Math.PI * 0.82 + 0.18), 0.72) * (1 - 0.15 * Math.pow(s, 3));
+        const count = Math.max(6, Math.round(ringRadius * 36));
+
+        for (let j = 0; j < count; j++) {
+          const theta = (j / count) * Math.PI * 2;
+          // Ligeros pétalos marcados (6 lóbulos sutiles)
+          const petalWave = 0.88 + 0.12 * Math.cos(theta * 3 + (i % 2) * 0.25);
+          const px = Math.cos(theta) * ringRadius * petalWave;
+          const pz = Math.sin(theta) * ringRadius * petalWave;
+
+          v.set(px, y, pz).applyEuler(euler);
+
+          // Color degradado: centro/base oscuro, borde superior brillante
+          let col = rgbMix(deepMagenta, basePink, clamp(s * 1.15, 0, 1));
+          const highlightMix = Math.pow(s, 2.2) * (0.55 + 0.45 * Math.cos(theta * 3));
+          col = rgbMix(col, softHighlight, highlightMix * 0.62);
+
+          // Gotita de brillo tipo diamante ocasional
+          if (rand() > 0.92) {
+            col = rgbMix(col, [1, 0.96, 0.98], 0.7);
+          }
+
+          addVoxel(cx + v.x, cy + v.y, cz + v.z, col, 0.95 + rand() * 0.15, 2.5);
+        }
+      }
+
+      // Centro interior magenta intenso
+      for (let k = 0; k < 14; k++) {
+        const a = rand() * Math.PI * 2;
+        const r = rand() * radius * 0.38;
+        v.set(Math.cos(a) * r, height * 0.28 + rand() * 0.2, Math.sin(a) * r).applyEuler(euler);
+        addVoxel(cx + v.x, cy + v.y, cz + v.z, [0.55, 0.08, 0.22], 0.9, 3.0);
+      }
+    }
+
+    /**
+     * Construye un tallo curvo y hojas verdes desde el centro del ramo hasta cada tulipán.
+     */
+    function buildStemAndLeaves(tx, ty, tz) {
+      const startX = (rand() - 0.5) * 0.45;
+      const startY = -2.2;
+      const startZ = (rand() - 0.5) * 0.45;
+      const midX = lerp(startX, tx, 0.55) + (rand() - 0.5) * 0.35;
+      const midY = lerp(startY, ty, 0.52);
+      const midZ = lerp(startZ, tz, 0.55) + (rand() - 0.5) * 0.35;
+
+      const darkGreen = [0.16, 0.36, 0.16];
+      const lightGreen = [0.36, 0.64, 0.32];
+
+      const steps = 18;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const inv = 1 - t;
+        const x = inv * inv * startX + 2 * inv * t * midX + t * t * tx;
+        const y = inv * inv * startY + 2 * inv * t * midY + t * t * ty;
+        const z = inv * inv * startZ + 2 * inv * t * midZ + t * t * tz;
+
+        const col = rgbMix(darkGreen, lightGreen, t * 0.8 + rand() * 0.2);
+        addVoxel(x, y, z, col, 0.95, 1.4);
+      }
+
+      // Pequeñas hojas saliendo en la parte media-alta del tallo
+      const leafAngle = Math.atan2(tz, tx) + (rand() - 0.5) * 0.6;
+      const leafSteps = 7;
+      for (let l = 1; l <= leafSteps; l++) {
+        const lt = l / leafSteps;
+        const lx = tx * 0.7 + Math.cos(leafAngle) * lt * 0.95;
+        const ly = ty - 0.65 - lt * 0.45 + Math.sin(lt * Math.PI) * 0.25;
+        const lz = tz * 0.7 + Math.sin(leafAngle) * lt * 0.95;
+        const lCol = rgbMix(darkGreen, [0.45, 0.72, 0.36], lt * 0.75);
+        addVoxel(lx, ly, lz, lCol, 1.0 - lt * 0.35, 1.6);
+      }
+    }
+
+    /**
+     * Construye la envoltura cónica de papel kraft con pliegues y bordes marcados.
+     */
+    function buildKraftWrapper() {
+      const darkKraft = [0.45, 0.34, 0.25];
+      const midKraft = [0.64, 0.49, 0.37];
+      const lightEdge = [0.84, 0.70, 0.56];
+
+      const yMin = -3.45;
+      const yMax = 2.15;
+      const rows = 36;
+
+      for (let i = 0; i <= rows; i++) {
+        const t = i / rows; // 0 = base inferior, 1 = borde superior
+        const y = lerp(yMin, yMax, t);
+
+        // Forma de cono acampanado, más angosto en la cintura (donde va el moño)
+        const waistCurve = Math.abs(t - 0.36);
+        let radius = 0.62 + Math.pow(waistCurve, 1.35) * 3.1;
+        if (t < 0.36) {
+          radius = 0.62 + (0.36 - t) * 1.45;
+        }
+
+        const count = Math.max(18, Math.round(radius * 26));
+        for (let j = 0; j < count; j++) {
+          const theta = (j / count) * Math.PI * 2;
+          // Pliegues naturales del papel alrededor
+          const fold = Math.sin(theta * 5 + t * 2.2) * 0.14 + Math.cos(theta * 9) * 0.06;
+          // Borde superior ligeramente más alto atrás y abierto al frente
+          const backHeightOffset = Math.sin(theta) * 0.38 * t;
+          const r = radius + fold;
+
+          const x = Math.cos(theta) * r;
+          const z = Math.sin(theta) * r;
+          const py = y + backHeightOffset;
+
+          // Omitir un pequeño frente alto para dejar lucir mejor los tulipanes frontales
+          if (t > 0.78 && Math.sin(theta) < -0.55) continue;
+
+          const shade = clamp(0.5 + 0.5 * Math.sin(theta * 5 + t * 1.5), 0, 1);
+          let col = rgbMix(darkKraft, midKraft, shade);
+
+          // Borde superior iluminado estilo papel doblado
+          if (t > 0.93 || (t > 0.72 && Math.sin(theta) < -0.42)) {
+            col = rgbMix(col, lightEdge, 0.72);
+          }
+
+          addVoxel(x, py, z, col, 1.02, 1.2);
+        }
+      }
+    }
+
+    /**
+     * Construye el moño de satín rosa en 3D (dos lazos, nudo central y cintas colgantes).
+     */
+    function buildPinkBow() {
+      const bowY = -1.42;
+      const bowZ = 0.72;
+      const darkRibbon = [0.74, 0.30, 0.44];
+      const brightRibbon = [0.98, 0.64, 0.76];
+
+      // 1. Nudo central
+      for (let x = -0.26; x <= 0.26; x += 0.13) {
+        for (let y = -0.22; y <= 0.22; y += 0.13) {
+          for (let z = -0.18; z <= 0.22; z += 0.13) {
+            if (Math.hypot(x / 0.3, y / 0.26) <= 1.05) {
+              const col = rgbMix(darkRibbon, brightRibbon, 0.55 + z * 1.5);
+              addVoxel(x, bowY + y, bowZ + z, col, 1.0, 2.2);
+            }
+          }
+        }
+      }
+
+      // 2. Dos lazos simétricos en 3D
+      for (const side of [-1, 1]) {
+        const steps = 26;
+        for (let i = 0; i <= steps; i++) {
+          const t = (i / steps) * Math.PI * 2;
+          const lx = side * (0.24 + Math.pow(Math.sin(t * 0.5), 0.75) * 0.92);
+          const ly = bowY + Math.sin(t) * 0.38;
+          const lz = bowZ + Math.sin(t) * 0.16 + Math.abs(lx) * 0.12;
+
+          // Grosor de la cinta
+          for (let w = -1; w <= 1; w++) {
+            const col = rgbMix(darkRibbon, brightRibbon, 0.4 + 0.5 * Math.cos(t * 0.5));
+            addVoxel(lx, ly + w * 0.11, lz, col, 0.96, 2.3);
+          }
+        }
+      }
+
+      // 3. Dos cintas colgantes
+      for (const side of [-1, 1]) {
+        const tailLen = 16;
+        for (let i = 0; i <= tailLen; i++) {
+          const t = i / tailLen;
+          const tx = side * (0.22 + t * 0.68);
+          const ty = bowY - 0.18 - t * 1.75;
+          const tz = bowZ + 0.14 + Math.sin(t * Math.PI) * 0.25;
+
+          for (let w = -1; w <= 1; w++) {
+            const col = rgbMix(darkRibbon, brightRibbon, 0.35 + (1 - t) * 0.55);
+            addVoxel(tx + w * 0.11, ty, tz, col, 0.92, 2.0);
+          }
+        }
+      }
+
+      // 4. Anillo de cinta alrededor de la cintura del ramo
+      const ringCount = 34;
+      for (let i = 0; i < ringCount; i++) {
+        const a = (i / ringCount) * Math.PI * 2;
+        const r = 0.70;
+        for (let h = -1; h <= 1; h++) {
+          const col = rgbMix(darkRibbon, brightRibbon, 0.5 + 0.4 * Math.sin(a * 2));
+          addVoxel(Math.cos(a) * r, bowY + h * 0.12, Math.sin(a) * r, col, 0.94, 1.9);
+        }
+      }
+    }
+
+    /**
+     * Genera todos los elementos del ramo en un InstancedMesh de alto rendimiento.
+     */
+    function createBouquet() {
+      bouquetGroup = new THREE.Group();
+      voxelBaseData = [];
+
+      // Arreglo de tulipanes en 3D (x, y, z, radio, altura, inclinación X, inclinación Z)
+      const tulipConfigs = [
+        // Centro alto
+        { x: 0.0, y: 2.55, z: 0.0, r: 0.62, h: 1.45, tx: 0.05, tz: 0.02, v: 0 },
+        // Anillo interior
+        { x: -0.92, y: 2.28, z: 0.52, r: 0.56, h: 1.32, tx: 0.22, tz: 0.28, v: 1 },
+        { x: 0.92, y: 2.30, z: 0.48, r: 0.58, h: 1.34, tx: 0.20, tz: -0.28, v: 0 },
+        { x: 0.05, y: 2.32, z: -0.98, r: 0.56, h: 1.32, tx: -0.26, tz: -0.05, v: 1 },
+        { x: -0.88, y: 2.18, z: -0.68, r: 0.54, h: 1.28, tx: -0.20, tz: 0.30, v: 0 },
+        { x: 0.94, y: 2.22, z: -0.64, r: 0.54, h: 1.28, tx: -0.22, tz: -0.30, v: 1 },
+        // Anillo exterior más abierto
+        { x: 0.02, y: 1.88, z: 1.26, r: 0.54, h: 1.26, tx: 0.42, tz: 0.02, v: 0 },
+        { x: -1.48, y: 1.78, z: 0.25, r: 0.52, h: 1.22, tx: 0.14, tz: 0.48, v: 1 },
+        { x: 1.50, y: 1.80, z: 0.22, r: 0.52, h: 1.22, tx: 0.12, tz: -0.48, v: 0 },
+        { x: -1.05, y: 1.75, z: 1.15, r: 0.50, h: 1.18, tx: 0.38, tz: 0.38, v: 1 },
+        { x: 1.06, y: 1.76, z: 1.12, r: 0.50, h: 1.18, tx: 0.38, tz: -0.38, v: 0 },
+        { x: -1.18, y: 1.78, z: -1.10, r: 0.50, h: 1.18, tx: -0.36, tz: 0.36, v: 0 },
+        { x: 1.18, y: 1.80, z: -1.08, r: 0.50, h: 1.18, tx: -0.36, tz: -0.36, v: 1 }
+      ];
+
+      // 1. Construir flores y tallos
+      for (const cfg of tulipConfigs) {
+        buildTulipHead(cfg.x, cfg.y, cfg.z, cfg.r, cfg.h, cfg.tx, cfg.tz, cfg.v);
+        buildStemAndLeaves(cfg.x, cfg.y - 0.32, cfg.z);
+      }
+
+      // 2. Construir papel kraft envolvente
+      buildKraftWrapper();
+
+      // 3. Construir moño rosa 3D
+      buildPinkBow();
+
+      // Crear InstancedMesh para todos los cubos tipo diamond-art
+      const boxGeo = new THREE.BoxGeometry(0.145, 0.145, 0.145);
+      const boxMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.28,
+        metalness: 0.25,
+        emissive: 0x1a080f,
+        emissiveIntensity: 0.4
+      });
+
+      instancedVoxels = new THREE.InstancedMesh(boxGeo, boxMat, voxelBaseData.length);
+      for (let i = 0; i < voxelBaseData.length; i++) {
+        const d = voxelBaseData[i];
+        dummy.position.set(d.x, d.y, d.z);
+        dummy.scale.setScalar(d.scale);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        instancedVoxels.setMatrixAt(i, dummy.matrix);
+
+        tempColor.setRGB(d.r, d.g, d.b);
+        instancedVoxels.setColorAt(i, tempColor);
+      }
+
+      instancedVoxels.instanceMatrix.needsUpdate = true;
+      instancedVoxels.instanceColor.needsUpdate = true;
+
+      bouquetGroup.add(instancedVoxels);
+      // Posicionar un poco más centrado verticalmente
+      bouquetGroup.position.y = 0.25;
+      scene.add(bouquetGroup);
+    }
+
+    /**
+     * Crea partículas flotantes brillantes (diamond-art) alrededor del ramo.
+     */
+    function createAmbientParticles() {
+      const count = 90;
+      const geo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      ambientMesh = new THREE.InstancedMesh(geo, mat, count);
+
+      ambientParticles = [];
+      for (let i = 0; i < count; i++) {
+        const radius = 2.6 + Math.random() * 4.5;
+        const theta = Math.random() * Math.PI * 2;
+        const p = {
+          x: Math.cos(theta) * radius,
+          y: (Math.random() - 0.5) * 9.5,
+          z: Math.sin(theta) * radius,
+          speedY: 0.35 + Math.random() * 0.55,
+          driftPhase: Math.random() * Math.PI * 2,
+          rotSpeed: 0.8 + Math.random() * 1.5,
+          scale: 0.45 + Math.random() * 0.9,
+          isWhite: Math.random() > 0.55
+        };
+        ambientParticles.push(p);
+
+        tempColor.setRGB(
+          p.isWhite ? 1.0 : 0.98,
+          p.isWhite ? 0.94 : 0.56,
+          p.isWhite ? 0.96 : 0.72
+        );
+        ambientMesh.setColorAt(i, tempColor);
+      }
+
+      ambientMesh.instanceColor.needsUpdate = true;
+      scene.add(ambientMesh);
+    }
+
+    /**
+     * Genera una explosión suave de destellos 3D al hacer clic o tocar la escena.
+     */
+    function triggerSparkleBurst(clientX, clientY) {
+      const nx = (clientX / window.innerWidth) * 2 - 1;
+      const ny = -(clientY / window.innerHeight) * 2 + 1;
+
+      const origin = new THREE.Vector3(nx * 2.2, ny * 2.0 + 0.5, 1.2);
+      const geo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+
+      for (let i = 0; i < 18; i++) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xffb6cc : 0xffffff,
+          transparent: true,
+          opacity: 1
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.copy(origin);
+
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 1.2 + Math.random() * 2.2;
+        burstGroup.add(mesh);
+        burstParticles.push({
+          mesh,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed + 0.8,
+          vz: (Math.random() - 0.5) * speed * 1.4,
+          life: 1.0
+        });
+      }
+
+      toast.style.opacity = '1';
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => {
+        toast.style.opacity = '0';
+      }, 1300);
+    }
+
+    /**
+     * Inicializa la escena Three.js, luces, cámara y controles.
+     */
+    function init() {
+      scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x0b0507, 0.042);
+
+      camera = new THREE.PerspectiveCamera(
+        45,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        100
+      );
+      // Ajustar distancia de cámara ligeramente en pantallas móviles
+      const isMobile = window.innerWidth < 640;
+      camera.position.set(0, 1.8, isMobile ? 12.2 : 9.8);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      container.appendChild(renderer.domElement);
+
+      // OrbitControls para girar 360° y hacer zoom
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.06;
+      controls.autoRotate = true;
+      controls.autoRotateSpeed = 1.65;
+      controls.enablePan = false;
+      controls.minDistance = 4.5;
+      controls.maxDistance = 18;
+      controls.target.set(0, 0.2, 0);
+
+      // Iluminación cálida para resaltar el estilo diamond-art
+      const ambientLight = new THREE.AmbientLight(0xffe0e8, 0.85);
+      scene.add(ambientLight);
+
+      const mainLight = new THREE.PointLight(0xffd2de, 1.35, 30);
+      mainLight.position.set(5, 7, 6);
+      scene.add(mainLight);
+
+      const rimLight = new THREE.PointLight(0xf6a2bc, 1.0, 26);
+      rimLight.position.set(-6, 3, -5);
+      scene.add(rimLight);
+
+      const warmBottom = new THREE.PointLight(0xd8a878, 0.65, 20);
+      warmBottom.position.set(0, -5, 4);
+      scene.add(warmBottom);
+
+      burstGroup = new THREE.Group();
+      scene.add(burstGroup);
+
+      createBouquet();
+      createAmbientParticles();
+
+      // Eventos de interacción
+      window.addEventListener('resize', onResize);
+
+      // Detectar clic corto (para diferenciarlo de arrastrar con OrbitControls)
+      let pointerDownPos = { x: 0, y: 0 };
+      renderer.domElement.addEventListener('pointerdown', (e) => {
+        pointerDownPos.x = e.clientX;
+        pointerDownPos.y = e.clientY;
+      });
+      renderer.domElement.addEventListener('pointerup', (e) => {
+        const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+        if (dist < 6) {
+          triggerSparkleBurst(e.clientX, e.clientY);
+        }
+      });
+
+      // Botón para pausar / reanudar rotación
+      toggleRotateBtn.addEventListener('click', () => {
+        autoRotate = !autoRotate;
+        controls.autoRotate = autoRotate;
+        rotateLabel.textContent = autoRotate ? 'Pausar giro' : 'Reanudar giro';
+        rotateIcon.style.backgroundColor = autoRotate ? '#f48ba8' : '#7b6268';
+        rotateIcon.style.boxShadow = autoRotate ? '0 0 8px #f48ba8' : 'none';
+      });
+    }
+
+    function onResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    /**
+     * Bucle principal de animación a 60fps.
+     */
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.elapsedTime;
+
+      controls.update();
+
+      // Movimiento flotante sutil del ramo
+      if (bouquetGroup) {
+        bouquetGroup.position.y = 0.25 + Math.sin(elapsed * 1.2) * 0.12;
+      }
+
+      // Shimmer / titileo en algunos vóxeles para efecto diamante
+      if (instancedVoxels) {
+        for (let i = 0; i < voxelBaseData.length; i += 3) {
+          const d = voxelBaseData[i];
+          const twinkle = 0.90 + 0.16 * Math.sin(elapsed * d.shimmerSpeed + d.phase);
+          tempColor.setRGB(
+            Math.min(1, d.r * twinkle),
+            Math.min(1, d.g * twinkle),
+            Math.min(1, d.b * twinkle)
+          );
+          instancedVoxels.setColorAt(i, tempColor);
+        }
+        instancedVoxels.instanceColor.needsUpdate = true;
+      }
+
+      // Animar partículas flotantes ascendentes
+      if (ambientMesh) {
+        for (let i = 0; i < ambientParticles.length; i++) {
+          const p = ambientParticles[i];
+          p.y += p.speedY * dt;
+          if (p.y > 5.2) p.y = -4.8;
+
+          const driftX = p.x + Math.sin(elapsed * 0.9 + p.driftPhase) * 0.25;
+          const driftZ = p.z + Math.cos(elapsed * 0.8 + p.driftPhase) * 0.25;
+          dummy.position.set(driftX, p.y, driftZ);
+          dummy.rotation.set(elapsed * p.rotSpeed, elapsed * p.rotSpeed * 0.7, 0);
+          dummy.scale.setScalar(p.scale);
+          dummy.updateMatrix();
+          ambientMesh.setMatrixAt(i, dummy.matrix);
+        }
+        ambientMesh.instanceMatrix.needsUpdate = true;
+      }
+
+      // Animar destellos generados al tocar
+      for (let i = burstParticles.length - 1; i >= 0; i--) {
+        const bp = burstParticles[i];
+        bp.mesh.position.x += bp.vx * dt;
+        bp.mesh.position.y += bp.vy * dt;
+        bp.mesh.position.z += bp.vz * dt;
+        bp.vy -= 1.8 * dt;
+        bp.mesh.rotation.x += 3 * dt;
+        bp.mesh.rotation.y += 2 * dt;
+        bp.life -= dt * 1.15;
+        bp.mesh.material.opacity = Math.max(0, bp.life);
+
+        if (bp.life <= 0) {
+          burstGroup.remove(bp.mesh);
+          bp.mesh.material.dispose();
+          burstParticles.splice(i, 1);
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    // Arrancar al cargar la ventana
+    window.addEventListener('load', () => {
+      init();
+      animate();
+    });
+  </script>
+</body>
+</html>
